@@ -57,7 +57,7 @@ marked.use({
           : esc(t.text);
       return (
         `<div class="codeblk"><div class="cbh"><span>${esc(lang || "text")}</span>` +
-        `<button class="mbtn" data-act="copycode">复制</button></div>` +
+        `<button class="mbtn" data-act="copycode"><span class="lbl">复制</span></button></div>` +
         `<pre><code class="hljs">${body}</code></pre></div>`
       );
     },
@@ -69,9 +69,12 @@ DOMPurify.addHook("afterSanitizeAttributes", (n) => {
     n.setAttribute("rel", "noopener noreferrer");
   }
 });
+// DOMPurify 不放行 <use>，图标在清洗之后再补上（原始 HTML 一律被转义，用户内容拼不出这个按钮）
+const COPY_BTN = '<button class="mbtn" data-act="copycode">';
+const COPY_ICON = '<svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>';
 function renderMarkdown(text) {
   try {
-    return DOMPurify.sanitize(marked.parse(text));
+    return DOMPurify.sanitize(marked.parse(text)).split(COPY_BTN).join(COPY_BTN + COPY_ICON);
   } catch (e) {
     return esc(text);
   } // 解析异常时退回纯文本，不影响其他消息

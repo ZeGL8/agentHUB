@@ -218,28 +218,43 @@ class Api:
 # 服务就绪前的启动页，避免窗口空白或显示「未响应」
 SPLASH_HTML = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <title>agentHUB</title>
 <style>
   html,body{height:100%;margin:0}
   body{display:flex;align-items:center;justify-content:center;
-       background:#f7f8fa;color:#2b2f36;
+       background:#eef1f5;color:#151c28;
        font:14px/1.6 -apple-system,"PingFang SC","Microsoft YaHei","Segoe UI",system-ui,sans-serif}
   .box{text-align:center}
-  .dot{width:10px;height:10px;border-radius:50%;background:#6cb0ff;display:inline-block;
-       margin:0 3px;animation:b 1.2s infinite ease-in-out}
-  .dot:nth-child(2){animation-delay:.15s;background:#8fc4ff}
-  .dot:nth-child(3){animation-delay:.3s;background:#ffb058}
-  @keyframes b{0%,80%,100%{transform:translateY(0);opacity:.5}
-               40%{transform:translateY(-6px);opacity:1}}
-  h1{font-size:17px;font-weight:600;margin:0 0 6px}
-  p{margin:0;color:#7a828e;font-size:13px}
+  svg{display:block;margin:0 auto 16px;border-radius:15px;box-shadow:0 10px 30px rgba(35,70,216,.3)}
+  h1{font-size:20px;font-weight:700;margin:0 0 6px}
+  p{margin:0;color:#5a6577;font-size:13.5px}
+  .bar{width:160px;height:4px;margin:18px auto 0;border-radius:2px;background:#dbe1ea;overflow:hidden}
+  .bar i{display:block;width:40%;height:100%;border-radius:2px;background:#2357e0;animation:m 1.1s ease-in-out infinite}
+  @keyframes m{0%{transform:translateX(-100%)}100%{transform:translateX(250%)}}
+  @media (prefers-color-scheme:dark){body{background:#0d1117;color:#e8ecf2}p{color:#98a3b3}.bar{background:#2a323f}.bar i{background:#7fa6ff}}
 </style></head>
 <body><div class="box">
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+    <defs>
+      <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#4f7bff"/>
+        <stop offset="1" stop-color="#2346d8"/>
+      </linearGradient>
+    </defs>
+    <rect width="64" height="64" rx="15" fill="url(#g)"/>
+    <g stroke="#fff" stroke-width="3.6" stroke-linecap="round" fill="none" opacity=".9">
+      <path d="M32 32 18 20M32 32l14-12M32 32v15"/>
+    </g>
+    <circle cx="32" cy="32" r="8" fill="#fff"/>
+    <circle cx="17" cy="19" r="5.2" fill="#fff"/>
+    <circle cx="47" cy="19" r="5.2" fill="#fff"/>
+    <circle cx="32" cy="48" r="5.2" fill="#fff"/>
+    <circle cx="32" cy="32" r="3.4" fill="#2f5bf0"/>
+  </svg>
   <h1>agentHUB</h1>
   <p>正在扫描本地会话记录…</p>
-  <p style="margin-top:14px">
-    <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-  </p>
+  <div class="bar"><i></i></div>
 </div></body></html>
 """
 
@@ -299,7 +314,7 @@ def main(argv=None) -> int:
             width=WIN_W,
             height=WIN_H,
             min_size=(MIN_W, MIN_H),
-            background_color="#f7f8fa",
+            background_color="#eef1f5",
             text_select=True,
             easy_drag=False,
         )

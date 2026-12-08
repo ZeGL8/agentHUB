@@ -9,12 +9,9 @@ API：
   GET  /api/cwd                         按工作目录聚合
   GET  /api/session/{tool}/{id}         会话消息（offset 分页）
   GET  /api/export/{tool}/{id}          导出 Markdown 交接文档（落盘 + 返回全文）
-  POST /api/excerpt/{tool}/{id}         按消息序号导出节选 {"indices": [...]}
+  POST /api/excerpt/{tool}/{id}         导出选中消息的节选 {"message_ids": [...]}
   POST /api/scan                        重扫全部工具并重建索引
   POST /api/export-multi                多会话合并导出 {"items": [{tool, id}], "mode"}
-  GET  /api/llm/config                  模型配置（不含 Key）；POST 保存
-  POST /api/llm/models                  模型列表；POST /api/llm/test 测试连接
-  POST /api/summary                     AI 总结（SSE 流）{"items": [{tool, id, indices?}], "template", "prompt"}
 """
 
 import functools
@@ -30,9 +27,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .indexer import (INDEX_DIR, find_record as _find, load_index, load_problems, scan_all,
                       write_index, live_records, session_key)
-from . import llm
-from .exporter import export_session, message_md, render_markdown, _safe_name
-from .model import is_chat, VIEWS
+from .exporter import export_session, render_markdown, _safe_name
+from .model import VIEWS
 from .readers import read_record
 
 def _web_dir() -> str:
@@ -61,10 +57,6 @@ STATIC_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 
 _records = []          # 内存缓存（索引快照）
 _last_scan_at = 0      # 上次扫描时间戳（ms）
-_summary_jobs = {}
-_summary_recent = {}  # request_id -> (过期时间, 已取消)，保留5分钟防止迟到请求重启任务
-SUMMARY_REQUEST_TTL = 300
-_summary_lock = threading.Lock()
 _problems = []         # 上次扫描发现的问题（读不了的文件 / 工具）
 _scan_lock = threading.Lock()  # 定时重扫与手动重扫互斥，避免并发写 index
 
@@ -177,30 +169,17 @@ def session_payload(tool: str, sid: str, offset: int, order: str = "asc",
             "messages": [msg_dict(i, m) for i, m in msgs[offset:offset + MAX_MSG_PAGE]]}
 
 
-def selected_messages(msgs, selection, default_chat=True):
-    if "message_ids" in selection:
-        ids = selection["message_ids"]
-        if not isinstance(ids, list) or any(not isinstance(i, str) for i in ids):
-            raise ValueError("message_ids 必须为字符串数组")
-        found = {m.message_id: m for m in msgs}
-        if not ids or any(i not in found for i in ids):
-            raise ValueError("所选消息已变化或不存在，请重新选择")
-        wanted = set(ids)
-        return [m for m in msgs if m.message_id in wanted]
-    if "indices" in selection:
-        indices = selection["indices"]
-        if not isinstance(indices, list) or not indices or any(
-                type(i) is not int or i < 0 or i >= len(msgs) for i in indices):
-            raise ValueError("没有选中有效消息，请重新选择")
-        return [msgs[i] for i in sorted(set(indices))]
-    return [m for m in msgs if is_chat(m)] if default_chat else msgs
-
-
-def excerpt_payload(tool: str, sid: str, indices=None, message_ids=None) -> dict:
+def excerpt_payload(tool: str, sid: str, message_ids) -> dict:
+    """按稳定消息 ID 导出节选（与视图、分页、排序无关）。"""
+    if not isinstance(message_ids, list) or any(not isinstance(i, str) for i in message_ids):
+        raise ValueError("message_ids 必须为字符串数组")
     rec = find_record(tool, sid)
     msgs = _cached_messages(rec.tool, rec.session_id, _source_sig(rec.file_path, rec.tool, rec.session_id))
-    selection = {"message_ids": message_ids} if message_ids is not None else {"indices": indices}
-    chosen = selected_messages(msgs, selection)
+    found = {m.message_id for m in msgs}
+    if not message_ids or any(i not in found for i in message_ids):
+        raise ValueError("所选消息已变化或不存在，请重新选择")
+    wanted = set(message_ids)
+    chosen = [m for m in msgs if m.message_id in wanted]
     return {"filename": f"{rec.tool}__{_safe_name(rec.session_id, 12)}__"
                         f"{_safe_name(rec.title)}__节选{len(chosen)}条.md",
             "mode": "excerpt", "count": len(chosen),
@@ -208,6 +187,7 @@ def excerpt_payload(tool: str, sid: str, indices=None, message_ids=None) -> dict
 
 
 def _items(body: dict) -> list:
+    """多会话导出的选择：[(record, item)]，按选择顺序、去重。"""
     items = body.get("items")
     if not isinstance(items, list) or not items or any(not isinstance(i, dict) for i in items):
         raise ValueError("没有选择有效会话")
@@ -218,95 +198,7 @@ def _items(body: dict) -> list:
         if key in selected:
             raise ValueError("会话重复，请刷新后重新选择")
         selected[key] = (rec, it)
-    if body.get("include_children"):
-        if any("message_ids" in it or "indices" in it for _, it in selected.values()):
-            raise ValueError("选中消息时不能同时包含子任务")
-        pending = list(current_records())
-        while pending:
-            added = []
-            for rec in pending:
-                key = session_key(rec.tool, rec.session_id)
-                if key not in selected and rec.extra.get("origin") == "subagent" and session_key(rec.tool, rec.extra.get("parent_session_id")) in selected:
-                    selected[key] = (rec, {})
-                    added.append(rec)
-            if not added:
-                break
-            pending = [r for r in pending if session_key(r.tool, r.session_id) not in selected]
     return list(selected.values())
-
-
-def summary_blocks(body: dict) -> list:
-    blocks = []
-    for rec, selection in _items(body):
-        msgs = _cached_messages(rec.tool, rec.session_id, _source_sig(rec.file_path, rec.tool, rec.session_id))
-        for m in selected_messages(msgs, selection):
-            block = message_md(m)
-            if not block:
-                continue
-            url = "#" + urllib.parse.quote(rec.tool, safe="") + "/" + urllib.parse.quote(rec.session_id, safe="")
-            url += "?message=" + urllib.parse.quote(m.message_id, safe="")
-            blocks.append(f"[来源：{rec.tool}/{rec.session_id}/{m.message_id}]({url})\n"
-                          f"会话：{rec.title}｜目录：{rec.cwd or '未知'}\n{block}")
-    if not blocks:
-        raise ValueError("所选范围没有可总结内容")
-    return blocks
-
-
-def _summary_request_id(job_id):
-    if not isinstance(job_id, str) or not job_id.strip() or len(job_id) > 100:
-        raise ValueError("缺少有效 request_id")
-    return job_id
-
-
-def _prune_summary_requests():
-    now = time.monotonic()
-    for job_id, (expires, _) in list(_summary_recent.items()):
-        if expires <= now:
-            del _summary_recent[job_id]
-
-
-def register_summary(job_id):
-    job_id = _summary_request_id(job_id)
-    with _summary_lock:
-        _prune_summary_requests()
-        if job_id in _summary_jobs:
-            raise ValueError("总结请求重复")
-        if job_id in _summary_recent:
-            raise ValueError("总结请求已取消" if _summary_recent[job_id][1] else "总结请求重复")
-        event = threading.Event()
-        _summary_jobs[job_id] = event
-        return event
-
-
-def cancel_summary(job_id):
-    job_id = _summary_request_id(job_id)
-    with _summary_lock:
-        _prune_summary_requests()
-        event = _summary_jobs.get(job_id)
-        if event is not None:
-            event.set()
-        # 即使取消先抵达，也记住它，阻止迟到的总结请求发起模型调用。
-        _summary_recent[job_id] = (time.monotonic() + SUMMARY_REQUEST_TTL, True)
-    return True
-
-
-def finish_summary(job_id):
-    with _summary_lock:
-        _summary_jobs.pop(job_id, None)
-        was_cancelled = _summary_recent.get(job_id, (0, False))[1]
-        _summary_recent[job_id] = (time.monotonic() + SUMMARY_REQUEST_TTL, was_cancelled)
-
-
-def summary_preview(body):
-    blocks = summary_blocks(body)
-    cfg = llm._resolve(body.get("llm"))
-    if not cfg.get("model"):
-        raise llm.LLMError("还没有选择模型，请先在「设置」里选择")
-    instruction = llm.summary_instruction(body.get("template", "handover"), body.get("prompt", ""))
-    budget = llm.summary_budget(cfg, instruction)
-    return {"sessions": len(_items(body)), "messages": len(blocks),
-            "characters": sum(map(len, blocks)), "model": cfg.get("model", ""),
-            "parts": len(llm._chunks(blocks, budget["input_chars"])), "budget": budget}
 
 
 def export_multi(body: dict) -> dict:
@@ -361,29 +253,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("请求体应为 JSON 对象")
         return o
 
-    def _sse(self, events, cancelled):
-        """以 Server-Sent Events 逐条推送；客户端中途取消（断开）时静默结束。"""
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        def send(ev):
-            self.wfile.write(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
-            self.wfile.flush()
-        try:
-            for ev in events:
-                send(ev)
-        except (BrokenPipeError, ConnectionResetError):
-            cancelled.set()
-        except Exception as e:
-            try:
-                send({"type": "error", "text": str(e)})
-            except (BrokenPipeError, ConnectionResetError):
-                cancelled.set()
-        finally:
-            cancelled.set()
-            events.close()
-
     def _forbidden(self) -> bool:
         """Host / Origin 不在白名单时拒绝（返回 True 表示已拒绝）。"""
         origin = self.headers.get("Origin")
@@ -437,8 +306,6 @@ class Handler(BaseHTTPRequestHandler):
                 })
             elif path == "/api/sessions":
                 self._json(self._list_sessions(params))
-            elif path == "/api/llm/config":
-                self._json(llm.public_config())
             elif path == "/api/cwd":
                 self._json(self._group_by_cwd())
             elif path.startswith("/api/session/"):
@@ -495,40 +362,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"total": n, "index": os.path.join(INDEX_DIR, "index.md")})
             elif parsed.path == "/api/export-multi":
                 self._json(export_multi(self._body_json()))
-            elif parsed.path == "/api/llm/config":
-                self._json(llm.save_config(self._body_json()))
-            elif parsed.path == "/api/llm/models":
-                self._json({"models": llm.list_models(self._body_json())})
-            elif parsed.path == "/api/llm/test":
-                self._json(llm.test(self._body_json()))
-            elif parsed.path == "/api/summary/preview":
-                self._json(summary_preview(self._body_json()))
-            elif parsed.path == "/api/summary/cancel":
-                job_id = self._body_json().get("request_id")
-                self._json({"cancelled": cancel_summary(job_id)})
-            elif parsed.path == "/api/summary":
-                body = self._body_json()
-                job_id = body.get("request_id")
-                cancelled = register_summary(job_id)
-                try:
-                    blocks = summary_blocks(body)
-                    self._sse(llm.summarize(blocks, body.get("template", "handover"),
-                                           body.get("prompt", ""), body.get("llm"),
-                                           cancelled=cancelled), cancelled)
-                finally:
-                    finish_summary(job_id)
             elif parsed.path.startswith("/api/excerpt/"):
                 parts = [urllib.parse.unquote(x) for x in parsed.path.split("/")]
                 if len(parts) != 5:
                     self._err(400, "路径格式: /api/excerpt/{tool}/{id}")
                     return
                 body = self._body_json()
-                self._json(excerpt_payload(parts[3], parts[4], body.get("indices"), body.get("message_ids")))
+                self._json(excerpt_payload(parts[3], parts[4], body.get("message_ids")))
             else:
                 self._err(404, "not found")
         except KeyError as e:
             self._err(404, str(e.args[0]))
-        except (ValueError, llm.LLMError) as e:
+        except ValueError as e:
             self._err(400, str(e))
         except Exception as e:  # noqa: BLE001
             self._err(500, f"{type(e).__name__}: {e}")

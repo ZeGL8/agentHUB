@@ -108,59 +108,6 @@ def test_think_and_final():
     assert out[1].tool_name == "read"  # 结果按 call_id 回填工具名
 
 
-def test_llm_against_mock_server():
-    """用本地模拟的 OpenAI 兼容服务验证：模型过滤、<think> 去除、流式解析、长内容分段。"""
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    from agenthub import llm
-
-    calls = []
-
-    class H(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
-
-        def do_GET(self):  # /v1/models
-            body = json.dumps({"data": [{"id": "chat-a", "type": "LLM", "max_context": 8000},
-                                        {"id": "emb", "type": "Embedding"},
-                                        {"id": "off", "type": "LLM", "ready": False},
-                                        {"id": "plain"}]}).encode()
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_POST(self):  # /v1/chat/completions
-            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            calls.append(req)
-            self.send_response(200)
-            self.end_headers()
-            if req.get("stream"):
-                for piece in ["<think>想", "</think>总", "结"]:
-                    chunk = {"choices": [{"delta": {"content": piece}}]}
-                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-                self.wfile.write(b"data: [DONE]\n\n")
-            else:
-                msg = {"content": "<think>推理</think>要点"}
-                self.wfile.write(json.dumps({"choices": [{"message": msg}]}).encode())
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    llm.CONFIG_PATH = os.path.join(tempfile.mkdtemp(), "config.json")  # 不读写真实配置
-    cfg = {"base_url": f"http://127.0.0.1:{srv.server_address[1]}", "model": "chat-a", "context_window": 8000}
-    try:
-        assert [m["id"] for m in llm.list_models(cfg)] == ["chat-a", "plain"]
-        assert llm.test(cfg)["reply"] == "要点"
-        events = list(llm.summarize(["短内容"], "brief", overrides=cfg))
-        assert "".join(e["text"] for e in events if e["type"] == "delta") == "<think>想</think>总结"
-        assert events[-1]["type"] == "done"
-        calls.clear()  # 保守预算分段：所有提取与最终总结均流式并限制输出
-        list(llm.summarize(["甲" * 3000, "乙" * 3000, "丙" * 3000], overrides=cfg))
-        assert len(calls) > 1 and all(c["stream"] for c in calls), calls
-        assert all(c.get("max_tokens", 0) > 0 for c in calls), calls
-    finally:
-        srv.shutdown()
-
-
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

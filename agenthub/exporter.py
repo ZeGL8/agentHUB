@@ -88,7 +88,7 @@ def render_markdown(rec: SessionRecord, msgs: List[Message],
 
 
 def message_md(m: Message) -> str:
-    """单条消息的 Markdown 片段：交接文档、AI 总结输入共用同一格式。"""
+    """单条消息的 Markdown 片段（交接文档与节选共用同一格式）。"""
     if m.kind == "text" and m.text:
         who = "用户" if m.role == "user" else "助手"
         ts = f"  \n*{m.display_ts()}*" if m.timestamp else ""

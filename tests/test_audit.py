@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agenthub import exporter, indexer, llm, server
+from agenthub import exporter, indexer, server
 from agenthub.model import SessionRecord
 from agenthub.readers import workbuddy, normalize
 from agenthub.readers.base import iter_jsonl, open_ro
@@ -96,17 +96,6 @@ class AuditTests(unittest.TestCase):
         with patch.object(server, 'current_records', return_value=[root, child]):
             with self.assertRaisesRegex(ValueError, '循环'):
                 handler._list_sessions({'group': ['roots']})
-
-    def test_clear_key_and_blank_model_are_explicit_overrides(self):
-        with patch.object(llm, 'load_config', return_value={'base_url': 'http://localhost:1', 'model': 'old', 'api_key': 'secret'}):
-            self.assertEqual(llm._resolve({'api_key': ''})['api_key'], '')
-            self.assertEqual(llm._resolve({'api_key': None})['api_key'], 'secret')
-            self.assertEqual(llm._resolve({'model': ''})['model'], '')
-            for value in ('file:///tmp/key', 'http://user:password@localhost', 'https://host/?key=secret'):
-                with self.assertRaises(llm.LLMError):
-                    llm._resolve({'base_url': value})
-            with self.assertRaises(llm.LLMError):
-                llm._resolve({'model': []})
 
 
 if __name__ == '__main__':

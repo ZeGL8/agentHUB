@@ -62,12 +62,11 @@ class WorkspaceTests(unittest.TestCase):
         with patch.object(server, '_records', [rec]), patch.object(server, '_cached_messages', return_value=msgs):
             payload = server.session_payload('dsh', 'a', 0, view='chat', query='needle')
             self.assertEqual(payload['matches'], [msgs[1].message_id])
-            blocks = server.summary_blocks({'items':[{'tool':'dsh', 'id':'a', 'message_ids':[msgs[1].message_id]}]})
-            self.assertIn('needle result', '\n'.join(blocks))
-            self.assertNotIn('question', '\n'.join(blocks))
-            self.assertIn('#dsh/a', '\n'.join(blocks))
+            md = server.excerpt_payload('dsh', 'a', message_ids=[msgs[1].message_id])['markdown']
+            self.assertIn('needle result', md)
+            self.assertNotIn('question', md)
             with self.assertRaises(ValueError):
-                server.summary_blocks({'items':[{'tool':'dsh', 'id':'a', 'message_ids':[]}]})
+                server.excerpt_payload('dsh', 'a', message_ids=[])
 
     def test_failed_rescan_keeps_records_and_reports(self):
         old = [SessionRecord(tool='dsh', session_id='a')]

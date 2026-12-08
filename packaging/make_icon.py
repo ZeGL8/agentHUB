@@ -1,88 +1,107 @@
 # -*- coding: utf-8 -*-
-"""生成 agentHUB 的 .ico 图标（纯标准库，不依赖 Pillow）。
+"""生成 agentHUB 的应用图标（纯标准库，不依赖 Pillow）。
 
-设计：深色圆角底 + 三个连成一线的节点，寓意"多工具会话的汇合与交接"。
-输出 16/24/32/48/64/128/256 七个尺寸的 ICO。
+设计与页面里的 agenthub/web/logo.svg 一致：蓝色渐变圆角方块 + 白色「中枢与三个节点」，
+寓意多个工具的会话在这里汇合、再交接出去。高对比、形状简单，Dock / 任务栏的小尺寸下也认得出。
+
+渲染用有向距离场逐像素算覆盖率（自带抗锯齿），16px 到 1024px 都清晰。
+  python packaging/make_icon.py [输出.ico]     → Windows 多尺寸 ICO
+  make_icns.py 复用 render_rgba() 生成 macOS 的 .icns
 """
 
+import math
 import os
 import struct
 import sys
+import zlib
 
-BG = (24, 26, 33)        # 深底
-NODE = (108, 176, 255)   # 蓝：会话节点
-LINK = (74, 110, 160)    # 连接线
-ACCENT = (255, 176, 88)  # 橙：汇合点
+TOP = (79, 123, 255)      # 渐变起点（左上）#4f7bff
+BOTTOM = (35, 70, 216)    # 渐变终点（右下）#2346d8
+WHITE = (255, 255, 255)
+CORE = (47, 91, 240)      # 中心点 #2f5bf0
+
+# 图形坐标取自 logo.svg 的 64 网格，归一到 0..1
+CENTER = (0.5, 0.5)
+NODES = [(17 / 64, 19 / 64), (47 / 64, 19 / 64), (32 / 64, 48 / 64)]
+LINK_W = 3.6 / 64
+CENTER_R = 8 / 64
+NODE_R = 5.2 / 64
+CORE_R = 3.4 / 64
+CORNER = 15 / 64
 
 
-def render(size: int) -> bytes:
-    """渲染为 RGBA 像素（自下而上，BMP 行序）。"""
-    s = float(size)
-    px = [[(0, 0, 0, 0) for _ in range(size)] for _ in range(size)]
+def _cov(d: float) -> float:
+    """有向距离（像素，负数在形状内）→ 覆盖率，边缘 1px 过渡。"""
+    return 0.0 if d >= 0.5 else 1.0 if d <= -0.5 else 0.5 - d
 
-    # 圆角矩形底（半径 = 22% 边）
-    r = s * 0.22
+
+def _seg_dist(px, py, ax, ay, bx, by):
+    vx, vy, wx, wy = bx - ax, by - ay, px - ax, py - ay
+    t = max(0.0, min(1.0, (wx * vx + wy * vy) / (vx * vx + vy * vy)))
+    return math.hypot(wx - vx * t, wy - vy * t)
+
+
+def render_rgba(size: int, pad: float = 0.0) -> bytes:
+    """返回自上而下的 RGBA 像素。pad：方块四周留白占边长的比例（macOS 规范约 10%）。"""
+    body = size * (1 - 2 * pad)
+    off = size * pad
+    half = body / 2
+    radius = body * CORNER
+    sc = lambda p: (off + p[0] * body, off + p[1] * body)
+    cx, cy = sc(CENTER)
+    nodes = [sc(n) for n in NODES]
+    link_w = max(1.0, body * LINK_W)
+    node_r = max(1.1, body * NODE_R)
+    center_r = max(1.6, body * CENTER_R)
+    core_r = body * CORE_R
+    out = bytearray()
     for y in range(size):
+        py = y + 0.5
         for x in range(size):
-            cx, cy = x + 0.5, y + 0.5
-            # 到圆角矩形边界的距离
-            dx = max(r - cx, cx - (s - r), 0.0)
-            dy = max(r - cy, cy - (s - r), 0.0)
-            if dx * dx + dy * dy <= r * r:
-                px[y][x] = BG + (255,)
+            px = x + 0.5
+            # 圆角方块
+            qx = abs(px - off - half) - (half - radius)
+            qy = abs(py - off - half) - (half - radius)
+            d = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - radius
+            a = _cov(d)
+            if a <= 0:
+                out += b"\x00\x00\x00\x00"
+                continue
+            t = max(0.0, min(1.0, ((px - off) + (py - off)) / (2 * body)))
+            r, g, b = (TOP[i] + (BOTTOM[i] - TOP[i]) * t for i in range(3))
 
-    def blend(x, y, color, alpha):
-        if 0 <= x < size and 0 <= y < size:
-            br, bg_, bb, ba = px[y][x]
-            a = alpha
-            px[y][x] = (
-                int(color[0] * a + br * (1 - a)),
-                int(color[1] * a + bg_ * (1 - a)),
-                int(color[2] * a + bb * (1 - a)),
-                255,
-            )
+            def over(color, k):
+                nonlocal r, g, b
+                if k > 0:
+                    r, g, b = (r + (color[0] - r) * k, g + (color[1] - g) * k, b + (color[2] - b) * k)
 
-    def dot(cx, cy, radius, color):
-        rr = radius * radius
-        for y in range(size):
-            for x in range(size):
-                d = (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2
-                if d <= rr:
-                    # 边缘 1px 抗锯齿
-                    a = 1.0 if d <= (radius - 0.7) ** 2 else max(0.0, 1.0 - (d ** 0.5 - (radius - 0.7)))
-                    blend(x, y, color, min(1.0, a))
-                elif d <= (radius + 1.0) ** 2:
-                    a = max(0.0, 1.0 - ((d ** 0.5) - radius))
-                    if a > 0:
-                        blend(x, y, color, a * 0.85)
+            link = min(_seg_dist(px, py, cx, cy, nx, ny) for nx, ny in nodes) - link_w / 2
+            over(WHITE, _cov(link) * 0.9)
+            dots = min([math.hypot(px - cx, py - cy) - center_r] +
+                       [math.hypot(px - nx, py - ny) - node_r for nx, ny in nodes])
+            over(WHITE, _cov(dots))
+            if size >= 32:  # 太小时中心点只会糊成一团，省掉
+                over(CORE, _cov(math.hypot(px - cx, py - cy) - core_r))
+            out += bytes((round(r), round(g), round(b), round(a * 255)))
+    return bytes(out)
 
-    def line(x1, y1, x2, y2, width, color):
-        steps = int(max(abs(x2 - x1), abs(y2 - y1)) * 2) + 1
-        for i in range(steps + 1):
-            t = i / steps
-            x = x1 + (x2 - x1) * t
-            y = y1 + (y2 - y1) * t
-            dot(x, y, width / 2.0, color)
 
-    # 三个节点：左上、左下、右中（汇合）
-    ax, ay = s * 0.28, s * 0.28
-    bx, by = s * 0.28, s * 0.72
-    cx2, cy2 = s * 0.72, s * 0.50
-    nr = max(1.4, s * 0.085)
+def png_bytes(size: int, pad: float = 0.0) -> bytes:
+    raw, stride = render_rgba(size, pad), size * 4
+    rows = b"".join(b"\x00" + raw[y * stride:(y + 1) * stride] for y in range(size))
+    chunk = lambda tag, data: (struct.pack(">I", len(data)) + tag + data
+                               + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
 
-    line(ax, ay, cx2, cy2, max(1.2, s * 0.045), LINK)
-    line(bx, by, cx2, cy2, max(1.2, s * 0.045), LINK)
-    dot(ax, ay, nr, NODE)
-    dot(bx, by, nr, NODE)
-    dot(cx2, cy2, nr * 1.15, ACCENT)
 
-    # 转 BMP 行序（自下而上）+ BGRA
+def _bmp(size: int) -> bytes:
+    """ICO 内的 BMP：自下而上、BGRA。"""
+    raw, stride = render_rgba(size, pad=0.02), size * 4
     rows = []
     for y in range(size - 1, -1, -1):
-        row = bytearray()
-        for x in range(size):
-            r_, g_, b_, a_ = px[y][x]
-            row += bytes((b_, g_, r_, a_))
+        row = bytearray(raw[y * stride:(y + 1) * stride])
+        row[0::4], row[2::4] = row[2::4], row[0::4]
         rows.append(bytes(row))
     return b"".join(rows)
 
@@ -90,11 +109,13 @@ def render(size: int) -> bytes:
 def build_ico(path: str, sizes=(16, 24, 32, 48, 64, 128, 256)):
     images = []
     for s in sizes:
-        data = render(s)
+        if s >= 256:  # 大尺寸直接嵌 PNG，体积小且 Windows Vista+ 都支持
+            images.append(png_bytes(s, pad=0.02))
+            continue
+        data = _bmp(s)
         # BITMAPINFOHEADER，高度写两倍（XOR + AND 掩码）
         hdr = struct.pack("<IiiHHIIiiII", 40, s, s * 2, 1, 32, 0, len(data), 0, 0, 0, 0)
-        mask_row = ((s + 31) // 32) * 4
-        mask = b"\x00" * (mask_row * s)
+        mask = b"\x00" * (((s + 31) // 32) * 4 * s)
         images.append(hdr + data + mask)
 
     out = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
@@ -105,7 +126,7 @@ def build_ico(path: str, sizes=(16, 24, 32, 48, 64, 128, 256)):
     for img in images:
         out += img
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "wb") as f:
         f.write(bytes(out))
     return len(out)
