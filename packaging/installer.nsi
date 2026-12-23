@@ -1,5 +1,5 @@
 ﻿; agentHUB 安装程序（NSIS 3.x）
-; 编译：makensis packaging\installer.nsi
+; 编译：先 cargo build --release --features desktop --bin agenthub-desktop，再 makensis packaging\installer.nsi
 ; 产物：dist-installer\agentHUB-<版本>-Setup.exe
 
 Unicode true
@@ -7,7 +7,7 @@ SetCompressor /SOLID lzma
 
 !define APP_NAME      "agentHUB"
 !define APP_NAME_CN   "agentHUB 会话索引与交接器"
-!define APP_VERSION   "0.1.0"
+!define APP_VERSION   "0.2.0"
 !define APP_PUBLISHER "ZeGL8"
 !define APP_EXE       "agentHUB.exe"
 !define APP_URL       "https://github.com/ZeGL8/agentHUB"
@@ -22,7 +22,7 @@ SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.1.0.0"
+VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey "ProductName"     "${APP_NAME_CN}"
 VIAddVersionKey "ProductVersion"  "${APP_VERSION}"
 VIAddVersionKey "FileVersion"     "${APP_VERSION}.0"
@@ -61,7 +61,7 @@ VIAddVersionKey "LegalCopyright"  "MIT License"
 Section "主程序" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
-  File "..\dist-desktop\agentHUB.exe"
+  File "/oname=${APP_EXE}" "..\target\release\agenthub-desktop.exe"
   File "agenthub.ico"
   File "..\README.md"
 
@@ -96,7 +96,7 @@ FunctionEnd
 ; ---------- 卸载 ----------
 Section "Uninstall"
   ; 先结束可能正在运行的程序，否则 exe 被占用删不掉。
-  ; 单文件版运行时会派生子进程，所以要连杀两次并留出退出时间。
+  ; WebView2 会派生子进程，所以要连杀两次并留出退出时间。
   nsExec::Exec 'taskkill /F /IM ${APP_EXE} /T'
   Pop $0
   Sleep 1000

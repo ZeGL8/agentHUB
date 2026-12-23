@@ -1,0 +1,57 @@
+[package]
+name = "agenthub"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.91"
+description = "本地多 Agent 工具的统一会话索引与交接器"
+repository = "https://github.com/ZeGL8/agentHUB"
+default-run = "agenthub"
+
+[features]
+# 桌面版窗口（macOS 用 WKWebView，Windows 用 WebView2）
+desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:open", "dep:pollster"]
+
+[[bin]]
+name = "agenthub"
+path = "src/main.rs"
+
+[[bin]]
+name = "agenthub-desktop"
+path = "src/desktop/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+chrono = "0.4.46"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+indexmap = "2.15.0"
+muda = { version = "0.22.3", optional = true }
+open = { version = "5.4.5", optional = true }
+percent-encoding = "2.3.2"
+pollster = { version = "1.0.3", optional = true }
+rayon = "1.12.0"
+regex = "1.13.2"
+rfd = { version = "0.18.0", optional = true }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rust-embed = "8.14.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.11.3"
+tao = { version = "0.38.0", optional = true }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net"] }
+url = "2.5.9"
+walkdir = "3.1.1"
+wry = { version = "0.58.2", optional = true }
+zstd = "0.14.6"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1.34"

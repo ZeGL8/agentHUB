@@ -12,7 +12,7 @@
 |---|---|---|---|
 | claude | `~/.claude/projects/` | `AGENTHUB_CLAUDE_HOME` 或 `CLAUDE_CONFIG_DIR` | JSONL（主会话；subagents 子会话暂不单独索引） |
 | codex | `~/.codex/sessions/` + `archived_sessions/`，以及 `thread_history_1.sqlite` | `AGENTHUB_CODEX_HOME` 或 `CODEX_HOME` | JSONL rollout；rollout 已被清理的线程从新版的 `thread_history_1.sqlite` 读取（元数据取自 `state_5.sqlite`），子代理线程挂在父线程下 |
-| dsh | `~/.dsh/sessions/` | `AGENTHUB_DSH_HOME` | zstd 压缩 JSONL，桌面版 `session.v4` 优先，其次 `session.v3` 与 legacy（用 `zstandard` 库解压，无需系统命令） |
+| dsh | `~/.dsh/sessions/` | `AGENTHUB_DSH_HOME` | zstd 压缩 JSONL，桌面版 `session.v4` 优先，其次 `session.v3` 与 legacy（内置解压，无需系统命令） |
 | hermes | `~/.hermes/state.db` | `AGENTHUB_HERMES_HOME` | SQLite (WAL) |
 | opencode | `~/.local/share/opencode/opencode.db` | `AGENTHUB_OPENCODE_HOME` 或 `XDG_DATA_HOME` | SQLite (WAL)，桌面版 2.x 的 `session_v2` + `session_message` 表 |
 | workbuddy | `~/.workbuddy/` | `AGENTHUB_WORKBUDDY_HOME` | SQLite 元数据 + 本地 traces 重建对话 |
@@ -40,55 +40,50 @@ OpenCode（桌面版 / CLI）把会话存进单一 SQLite 库；子代理（`tas
 - 助手消息内的思考、正文、工具调用按原生顺序还原；流式写入时逐 token 的相邻思考/正文碎片会先合并成一段，避免同一段思考被拆成成千上万条
 - `system` 消息（如工具变更通知）以「协作事件」卡片显示
 
-agentHUB 自己的数据（索引、导出文件、模型配置）放在 `~/.agenthub/`，可用 `AGENTHUB_HOME` 改到别处。
+agentHUB 自己的数据（索引、导出文件、桌面版日志）放在 `~/.agenthub/`，可用 `AGENTHUB_HOME` 改到别处。
 
 ## 安装与使用
 
-在项目目录启动只需：
+agentHUB 是单个可执行文件，不依赖其他运行环境。从源码构建需要 [Rust](https://rustup.rs) 1.91 以上：
 
 ```bash
-uv run server.py
+cargo install --path .
 ```
 
-浏览器打开 http://127.0.0.1:8322；停止时在该终端按 Ctrl+C。启动会自动同步依赖并重扫本地记录。换端口可用 `uv run server.py --port 9000`。跨机器复制项目时不要复制 `.venv/`，让 uv 在目标机器重新创建环境。
-
-需要 Python ≥ 3.9。推荐用 [uv](https://docs.astral.sh/uv/)：
+之后直接使用 `agenthub` 命令：
 
 ```bash
-cd agentHUB          # 本仓库目录
-uv sync
+agenthub serve                       # Web UI → http://127.0.0.1:8322（--port 或 AGENTHUB_PORT 改端口），Ctrl+C 停止
 
-uv run server.py                      # Web UI → http://127.0.0.1:8322（--port 或 AGENTHUB_PORT 改端口）
-
-uv run agenthub scan                  # 扫描全部工具，生成统一索引
-uv run agenthub list --limit 20       # 查看索引（--tool / --cwd / --title 过滤）
-uv run agenthub export --tool claude --id 1f1771b5          # 导出交接文档（ID 支持前缀匹配）
-uv run agenthub export --tool dsh --id da2e7bef --full      # 含思考与工具调用的完整过程
-uv run agenthub stats
-
-uv run python -m unittest discover -s tests -p 'test_*.py'
-uv run python tests/test_core.py      # 原有回归检查
+agenthub scan                        # 扫描全部工具，生成统一索引（--tools claude,codex 只扫部分）
+agenthub list --limit 20             # 查看索引（--tool / --cwd / --title 过滤）
+agenthub export --tool claude --id 1f1771b5          # 导出交接文档（ID 支持前缀匹配）
+agenthub export --tool dsh --id da2e7bef --full      # 含思考与工具调用的完整过程
+agenthub stats
 ```
 
-也可以全局安装成命令：`uv tool install .`（或 `pip install .`），之后直接运行 `agenthub serve`。
+不安装、直接在仓库里运行：`cargo run --release -- serve`。开发时的检查：
+
+```bash
+cargo test && cargo clippy --all-targets --features desktop
+```
 
 ## 桌面版
 
-桌面版是同一套页面套在原生窗口里（macOS 用 WKWebView，Windows 用 WebView2），没有地址栏；内置服务只监听 `127.0.0.1` 的随机端口。
+桌面版是同一套页面套在原生窗口里（macOS 用 WKWebView，Windows 用 WebView2），没有地址栏；内置服务只监听 `127.0.0.1`，优先用固定端口 47822（被占用时另选），这样主题等页面设置重启后仍在。
 
 ```bash
-uv sync --extra desktop
-uv run python packaging/desktop.py        # 不打包，直接以桌面窗口运行
+cargo run --release --features desktop --bin agenthub-desktop        # 不打包，直接以桌面窗口运行
 ```
 
-打包（PyInstaller 只能在目标系统上构建，不能交叉编译）：
+打包（在目标系统上构建）：
 
 | 平台 | 命令 | 产物 |
 |---|---|---|
 | macOS | `packaging/build_macos.sh` | `dist-macos/agentHUB.app` 与 `agentHUB-<版本>-<架构>.dmg`；打开 dmg 拖进「应用程序」即可 |
-| Windows | `pyinstaller --noconfirm --clean packaging/agenthub_desktop.spec`，再用 `packaging/installer.nsi` 出安装包 | `dist-desktop/agentHUB/agentHUB.exe` |
+| Windows | `cargo build --release --features desktop --bin agenthub-desktop`，再 `makensis packaging\installer.nsi` 出安装包 | `dist-installer\agentHUB-<版本>-Setup.exe` |
 
-macOS 产物的架构与构建用的 Python 一致（Apple Silicon 上为 arm64）。桌面版运行日志在 `~/.agenthub/desktop.log`。
+macOS 产物的架构与构建用的 Mac 一致（Apple Silicon 上为 arm64），最低支持 macOS 11。桌面版运行日志在 `~/.agenthub/desktop.log`。
 
 ### macOS 提示「Apple 无法验证 agentHUB 是否包含恶意软件」
 
@@ -102,7 +97,7 @@ macOS 产物的架构与构建用的 Python 一致（Apple Silicon 上为 arm64�
 
 2. 不用终端：双击后点「完成」→ 打开「系统设置 → 隐私与安全性」，在最下方点「仍要打开」→ 输入密码确认。（macOS 15 起右键 →「打开」已不再能绕过。）
 
-**彻底消除提示**需要 Apple Developer 账号（年费）做 Developer ID 签名 + 公证，脚本已内置完整流程（由内向外签名、Hardened Runtime + `packaging/entitlements.plist`、提交公证、钉票据）：
+**彻底消除提示**需要 Apple Developer 账号（年费）做 Developer ID 签名 + 公证，脚本已内置完整流程（签名、Hardened Runtime、提交公证、钉票据）：
 
 ```bash
 xcrun notarytool store-credentials agenthub-notary --apple-id 你的AppleID --team-id TEAMID --password App专用密码
@@ -142,23 +137,23 @@ SIGN_ID="Developer ID Application: 名字 (TEAMID)" NOTARY_PROFILE=agenthub-nota
 | `Shift` + 点击勾选框 | 连续勾选 |
 | `Esc` | 关闭弹层 / 关闭会话内搜索 / 取消选择 |
 
-后端用 Python 标准库 http.server（唯一第三方依赖是解压 DSH 用的 `zstandard`）；前端为 index.html + app.js + app.css（图标为内联 SVG，浅色 / 深色两套配色，对比度按 WCAG AA），渲染库（marked / DOMPurify / highlight.js / KaTeX）固定版本放在 `web/vendor/`，离线可用、不请求外网。对话内容一律经 DOMPurify 清洗，原始 HTML 转义显示，图片不自动加载。服务只监听 127.0.0.1，并校验 Host/Origin（防 DNS rebinding 与跨站请求读取本地对话）。
+后端用 Rust（axum），前端 index.html + app.js + app.css，编译时内嵌进程序（图标为内联 SVG，浅色 / 深色两套配色，对比度按 WCAG AA），渲染库（marked / DOMPurify / highlight.js / KaTeX）固定版本放在 `web/vendor/`，离线可用、不请求外网。对话内容一律经 DOMPurify 清洗，原始 HTML 转义显示，图片不自动加载。服务只监听 127.0.0.1，并校验 Host/Origin（防 DNS rebinding 与跨站请求读取本地对话）。
 
 ## 目录结构
 
 ```
 agentHUB/
-├── server.py           # uv run server.py 启动入口
-├── agenthub/            # Python 包
-│   ├── model.py         # 统一数据模型（SessionRecord / Message）与 think 拆分
-│   ├── readers/         # 各工具读取器（scan + read_messages）；__init__.normalize 统一后处理
-│   ├── indexer.py       # 索引生成（index.json + index.md）
-│   ├── exporter.py      # Markdown 交接文档渲染
-│   ├── server.py        # Web UI 后端（http.server）
-│   ├── web/             # 前端单页 + vendor 渲染库
-│   └── cli.py           # 命令行入口
-├── packaging/          # 桌面版：desktop.py 入口；macOS / Windows 打包配置与图标
-└── tests/              # 读取、删除过滤与服务回归检查
+├── src/
+│   ├── main.rs          # 命令行入口
+│   ├── desktop/         # 桌面版入口与启动页（需 --features desktop）
+│   ├── model.rs         # 统一数据模型（SessionRecord / Message）与 think 拆分
+│   ├── json.rs          # JSONL 逐行解析与宽松取值
+│   ├── readers/         # 各工具读取器（scan + read_messages）；mod.rs 的 normalize 统一后处理
+│   ├── hub.rs           # 扫描、可见性过滤、索引（index.json + index.md）
+│   ├── exporter.rs      # Markdown 交接文档渲染
+│   └── server.rs        # Web UI 后端
+├── web/                 # 前端单页 + vendor 渲染库（编译时内嵌）
+└── packaging/           # macOS / Windows 打包脚本与图标
 
 ~/.agenthub/             # 运行数据（AGENTHUB_HOME 可改）
 ├── index/               # scan 产物：index.json（机器）/ index.md（人读）

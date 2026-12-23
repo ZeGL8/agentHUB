@@ -25,10 +25,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 [ "$(uname)" = "Darwin" ] || { echo "只能在 macOS 上构建"; exit 1; }
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 ARCH=$(uname -m)
 SIGN_ID="${SIGN_ID:--}"   # "-" = ad-hoc 签名
-ENTITLEMENTS=packaging/entitlements.plist
 
 # macOS 自带 bash 3.2 在 set -u 下展开空数组会报错，故用 NOTARIZE 开关而不判断数组长度
 NOTARIZE=0
@@ -41,45 +40,30 @@ if [ "$SIGN_ID" = "-" ] && [ "$NOTARIZE" = 1 ]; then
   echo "公证需要 Developer ID 签名：请同时设置 SIGN_ID"; exit 1
 fi
 
-echo "==> 依赖（独立的构建环境 .venv-build-macos，不污染开发环境）"
-UV_PROJECT_ENVIRONMENT=.venv-build-macos uv sync -q --extra desktop
-uv pip install -q --python .venv-build-macos/bin/python "pyinstaller>=6.10"
+echo "==> 编译"
+export MACOSX_DEPLOYMENT_TARGET=11.0
+cargo build --release --locked --features desktop --bin agenthub-desktop
 
-echo "==> 图标"
-[ -f packaging/agenthub.icns ] || .venv-build-macos/bin/python packaging/make_icns.py
-
-echo "==> PyInstaller"
-rm -rf build-macos dist-macos
-.venv-build-macos/bin/pyinstaller --noconfirm --clean \
-  --workpath build-macos --distpath dist-macos packaging/agenthub_macos.spec
-
+echo "==> 组装 .app"
 APP=dist-macos/agentHUB.app
+rm -rf dist-macos
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp target/release/agenthub-desktop "$APP/Contents/MacOS/agentHUB"
+cp packaging/agenthub.icns "$APP/Contents/Resources/"
+sed -e "s/@VERSION@/$VERSION/" -e "s/@MIN_MACOS@/$MACOSX_DEPLOYMENT_TARGET/" \
+  packaging/Info.plist > "$APP/Contents/Info.plist"
+plutil -lint -s "$APP/Contents/Info.plist"
 # 去掉构建过程中可能带上的扩展属性（Finder 信息、隔离标记等），否则 codesign 会报
 # “resource fork, Finder information, or similar detritus not allowed”
 xattr -cr "$APP"
 
-sign_one() {
-  if [ "$SIGN_ID" = "-" ]; then
-    codesign --force --sign - "$1"
-  else
-    codesign --force --timestamp --options runtime \
-      --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$1"
-  fi
-}
-
 echo "==> 签名（$SIGN_ID）"
-# 由内向外逐个签名（Apple 不推荐 --deep 用于正式签名，公证时内层二进制缺
-# 时间戳 / Hardened Runtime 会被拒）：先签所有 Mach-O 文件，再签嵌套 .framework，最后签 .app。
-while IFS= read -r -d '' f; do
-  if file -b "$f" | grep -q "Mach-O"; then
-    sign_one "$f" >/dev/null 2>&1 || sign_one "$f"   # 失败时再跑一次以显示错误
-  fi
-done < <(find "$APP/Contents" -type f ! -path "$APP/Contents/MacOS/agentHUB" -print0)
-while IFS= read -r -d '' fw; do
-  sign_one "$fw"
-done < <(find "$APP/Contents" -type d -name "*.framework" -print0 | sort -rz)
-sign_one "$APP"
-codesign --verify --deep --strict --verbose=2 "$APP"
+if [ "$SIGN_ID" = "-" ]; then
+  codesign --force --sign - "$APP"
+else
+  codesign --force --timestamp --options runtime --sign "$SIGN_ID" "$APP"
+fi
+codesign --verify --strict --verbose=2 "$APP"
 
 notarize() {   # $1 = 要提交的文件（zip 或 dmg）
   echo "    提交公证：$1（通常 1–10 分钟）"

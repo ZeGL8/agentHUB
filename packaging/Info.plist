@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- @…@ 由 build_macos.sh 填入 -->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>agentHUB</string>
+    <key>CFBundleDisplayName</key><string>agentHUB</string>
+    <key>CFBundleIdentifier</key><string>io.github.zegl8.agenthub</string>
+    <key>CFBundleExecutable</key><string>agentHUB</string>
+    <key>CFBundleIconFile</key><string>agenthub</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+    <key>CFBundleVersion</key><string>@VERSION@</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>LSMinimumSystemVersion</key><string>@MIN_MACOS@</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <!-- 窗口只加载 http://127.0.0.1 的内置服务 -->
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
